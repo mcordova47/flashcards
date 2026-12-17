@@ -1,6 +1,6 @@
 import fs from "fs"
 import path from "path"
-import { REPO, formatVersion, speechStub, storageKey, wait } from "./harness.mjs"
+import { REPO, VOICES, formatVersion, speechStub, storageKey, wait } from "./harness.mjs"
 import { parseCsv } from "../../tools/deck-source.mjs"
 
 export const name = "The verb drills"
@@ -905,6 +905,41 @@ export default async ({ check, open, blobs }) => {
   const chosenVoice = await voiceMenu.evaluate(() => localStorage.getItem("flashcards.es.voice"))
   check("cycling voice writes the shared key", typeof chosenVoice === "string" && chosenVoice.length > 0, true)
   await voiceMenu.close()
+
+  // A device that already has its voices when the page loads (most, after the
+  // first visit). They arrive before the page has read its saved choices, and
+  // reading those must not throw them away: the menu rows must be there, and
+  // the saved voice must be the one heard, as on the cards.
+  const early = await open({ path: "/verbs", key: VERBS, seed: shiftsOnly(), stub: speechStub(VOICES, { early: true }), local: { "flashcards.es.accent": "es-ES", "flashcards.es.voice": "Mónica" } })
+  await early.waitForSelector(".verb-sentence")
+  await wait(450)
+  await early.tap(".panel-toggle")
+  check("voices known at load: accent row is present", !!(await early.$(".panel-accent")), true)
+  check("voices known at load: voice row is present", !!(await early.$(".panel-voice")), true)
+  check("voices known at load: it shows the saved voice", await early.text(".panel-voice-name"), "Mónica")
+  await asked(early)
+  await early.dismiss()
+  await answer(early, "nada")
+  await wait(200)
+  await early.tap(".speak")
+  for (let i = 0; i < 40; i++) { if ((await early.spoken()).length >= 1) break; await wait(50) }
+  const earlyHeard = (await early.spoken()).at(-1)
+  check("voices known at load: speaks in the saved voice", earlyHeard?.voice, "Mónica")
+  check("voices known at load: speaks in the saved accent", earlyHeard?.lang, "es-ES")
+  await early.close()
+
+  // The same device when its voices are the only ones for the accent: no
+  // accent to choose, and the one voice named but not a control.
+  for (const early of [true, false]) {
+    const lone = await open({ path: "/verbs", key: VERBS, seed: shiftsOnly(), stub: speechStub([{ name: "Mónica", lang: "es-ES" }], { early }) })
+    await lone.waitForSelector(".verb-sentence")
+    await wait(450)
+    await lone.tap(".panel-toggle")
+    const when = early ? "known at load" : "delivered late"
+    check(`one voice, ${when}: no accent row`, await lone.$(".panel-accent"), null)
+    check(`one voice, ${when}: named, not a control`, await lone.text(".panel-voice.sole .panel-voice-name"), "Mónica")
+    await lone.close()
+  }
 
   // --- the progress sheet ---
   // One of each kind slipping, one that slipped and recovered, and history

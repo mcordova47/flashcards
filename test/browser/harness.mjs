@@ -108,11 +108,15 @@ export const VOICES = [
   { name: "Rocko (Spanish (Mexico))", lang: "es-MX" },
 ]
 
-export const speechStub = (voices = VOICES, { delay = 250 } = {}) => `
+// `early` is a device that already knows its voices when the page loads, as
+// most do after the first visit: they are there before the page's own startup
+// has finished, so nothing may depend on hearing about them afterwards.
+// No `voiceschanged` follows either, as on a device that has nothing new to say.
+export const speechStub = (voices = VOICES, { delay = 250, early = false } = {}) => `
   window.__spoken = []
   window.__cancels = 0
   let busy = false
-  let voices = []
+  let voices = ${early ? JSON.stringify(voices) : "[]"}
   const listeners = []
   Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
     get speaking() { return busy },
@@ -126,7 +130,7 @@ export const speechStub = (voices = VOICES, { delay = 250 } = {}) => `
     },
   }})
   window.SpeechSynthesisUtterance = function (text) { this.text = text }
-  setTimeout(() => { voices = ${JSON.stringify(voices)}; listeners.forEach(f => f()) }, ${delay})
+  ${early ? "" : `setTimeout(() => { voices = ${JSON.stringify(voices)}; listeners.forEach(f => f()) }, ${delay})`}
 `
 
 export const wait = ms => new Promise(r => setTimeout(r, ms))

@@ -121,7 +121,7 @@ update state = case _ of
   Loaded { progress, syncKey, canSpeak, savedAccent, savedVoice } -> do
     fork $ pure Sync
     fork $ liftEffect $ Started <$> Now.now
-    pure $ settle savedAccent savedVoice [] state
+    pure $ settle savedAccent savedVoice state.allVoices state
       { progress = progress
       , syncKey = syncKey
       , canSpeak = canSpeak
