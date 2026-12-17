@@ -52,6 +52,8 @@ spec = do
         { progress: Progress.empty, queue: [], shown: Nothing, typed: "nada"
         , got: 0, again: 0, before: Map.empty, phase: Asked, modal: Nothing, at: Nothing
         , syncKey: Nothing, sent: Nothing, offline: false, loaded: true
+        , canSpeak: false, allVoices: [], voices: [], accent: Nothing, voice: Nothing
+        , savedAccent: Nothing, savedVoice: Nothing
         }
 
     it "is taken while the question is asked" do

@@ -27,8 +27,9 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NonEmpty
 import Data.Either (Either(..))
 import Data.Bifunctor (lmap)
+import Data.Foldable (for_)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Effect.Class (liftEffect)
 import Effect.Now as Now
 import Data.String as String
@@ -37,9 +38,11 @@ import Elmish.HTML.Events as E
 import Elmish.HTML.Generated (Props_input)
 import Elmish.HTML.Internal as I
 import Elmish.HTML.Styled as H
+import Flashcards.Accent as Accent
 import Flashcards.Exercise (Answer(..), Verdict(..), matches, pick)
 import Flashcards.Html (WithAutofill)
 import Flashcards.Keys (onKeyDown)
+import Flashcards.Language as Language
 import Flashcards.Moved as Moved
 import Flashcards.Notes.Delivery as Delivery
 import Flashcards.Notes.Sheet as Notes
@@ -49,6 +52,7 @@ import Flashcards.Pages.Verbs.Model (Message, Modal, Phase, State) as Model
 import Flashcards.Pages.Verbs.Progress as ProgressSheet
 import Flashcards.Payload as Payload
 import Flashcards.Scheduler as Scheduler
+import Flashcards.Speech as Speech
 import Flashcards.Stats as Stats
 import Flashcards.Storage as Storage
 import Flashcards.Sync as Sync
@@ -76,10 +80,15 @@ init = do
     liftEffect $ onKeyDown $ dispatch <<< Pressed
   forks \{ dispatch } ->
     liftEffect $ onVisible $ dispatch Visible
+  forks \{ dispatch } ->
+    liftEffect $ Speech.onVoices $ dispatch <<< VoicesAvailable
   fork do
     syncKey <- liftEffect $ Sync.adoptKey $ Page.pathFor Page.Verbs
     progress <- liftEffect $ Storage.load namespace fingerprint byRank
-    pure $ Loaded { progress, syncKey: Just syncKey }
+    canSpeak <- liftEffect Speech.supported
+    savedAccent <- liftEffect $ Storage.loadAccent Language.spanish.code
+    savedVoice <- liftEffect $ Storage.loadVoice Language.spanish.code
+    pure $ Loaded { progress, syncKey: Just syncKey, canSpeak, savedAccent, savedVoice }
   pure
     { progress: Progress.empty
     , queue: []
@@ -95,6 +104,13 @@ init = do
     , sent: Nothing
     , offline: false
     , loaded: false
+    , canSpeak: false
+    , allVoices: []
+    , voices: []
+    , accent: Nothing
+    , voice: Nothing
+    , savedAccent: Nothing
+    , savedVoice: Nothing
     }
 
 fingerprint :: String
@@ -102,10 +118,16 @@ fingerprint = Curriculum.fingerprint
 
 update :: State -> Message -> Transition Message State
 update state = case _ of
-  Loaded { progress, syncKey } -> do
+  Loaded { progress, syncKey, canSpeak, savedAccent, savedVoice } -> do
     fork $ pure Sync
     fork $ liftEffect $ Started <$> Now.now
-    pure state { progress = progress, syncKey = syncKey }
+    pure $ settle savedAccent savedVoice [] state
+      { progress = progress
+      , syncKey = syncKey
+      , canSpeak = canSpeak
+      , savedAccent = savedAccent
+      , savedVoice = savedVoice
+      }
 
   Started now ->
     pure $ asking state
@@ -304,6 +326,31 @@ update state = case _ of
   Notes message ->
     notes state message
 
+  VoicesAvailable voices ->
+    pure $ settle state.savedAccent state.savedVoice voices state
+
+  CycleAccent -> case Accent.nextLocale state.accent (Accent.locales state.voices) of
+    Nothing -> pure state
+    Just accent -> do
+      let voice = Accent.autoVoice accent state.voices
+      forkVoid $ liftEffect $ Storage.saveAccent Language.spanish.code accent
+      for_ voice \v -> forkVoid $ liftEffect $ Storage.saveVoice Language.spanish.code v
+      forkVoid $ liftEffect $ Speech.speak Language.spanish.code (fromMaybe "" voice) accent Language.spanish.preview
+      pure state { accent = Just accent, savedAccent = Just accent, voice = voice, savedVoice = voice }
+
+  CycleVoice -> case Accent.nextIn (accentOf state) state.voice state.voices of
+    Nothing -> pure state
+    Just voice -> do
+      forkVoid $ liftEffect $ Storage.saveVoice Language.spanish.code voice
+      forkVoid $ liftEffect $ Speech.speak Language.spanish.code voice (accentOf state) Language.spanish.preview
+      pure state { voice = Just voice, savedVoice = Just voice }
+
+  SpeakCurrent -> case spokenText state of
+    Nothing -> pure state
+    Just text -> do
+      forkVoid $ liftEffect $ Speech.speak Language.spanish.code (fromMaybe "" state.voice) (accentOf state) text
+      pure state
+
 -- | Hands a message to the note sheet. Nothing comes back from it but itself,
 -- | which is why the question behind it is left exactly as it was.
 -- |
@@ -321,6 +368,37 @@ writing :: State -> Notes.Sheet
 writing state = case state.modal of
   Just (Note open) -> Just open
   _ -> Nothing
+
+accentOf :: State -> String
+accentOf state = fromMaybe Language.spanish.code state.accent
+
+-- | Re-derive both preferences from whatever the device currently reports.
+settle :: Maybe String -> Maybe String -> Array Accent.Voice -> State -> State
+settle savedAccent savedVoice allVoices state =
+  state
+    { allVoices = allVoices
+    , voices = voices
+    , accent = accent
+    , voice = Accent.resolveVoice (fromMaybe fallback accent) savedVoice voices
+    }
+  where
+    voices = Accent.forLanguage Language.spanish.code allVoices
+    accent = Accent.resolve Language.spanish.accents savedAccent $ Accent.locales voices
+    fallback = Language.spanish.code
+
+-- | The Spanish to read aloud, only once the answer is showing. Never the
+-- | prompt, including the wrong form in error correction. A self-graded
+-- | answer is spoken in every revealed phase; a checked one is spoken once it
+-- | has been compared (and stays speakable after that).
+spokenText :: State -> Maybe String
+spokenText state = case state.shown, state.phase of
+  Just exercise, Compared _ -> case exercise.answer of
+    Checked { expected, frame } -> Just $ frame.before <> expected <> frame.after
+    Choice { expected, frame } -> Just $ frame.before <> expected <> frame.after
+    SelfGraded _ -> Nothing
+  Just { answer: SelfGraded { model } }, Revealed -> Just model
+  Just { answer: SelfGraded { model } }, Judging -> Just model
+  _, _ -> Nothing
 
 -- | What was on screen, for a note to carry so that it need not be typed.
 -- |
@@ -378,6 +456,7 @@ keyMessage state = case _ of
   "Enter" -> Just Answer
   "1" -> Just $ if choosing then Choose 0 else Judge Again
   "2" -> Just $ if choosing then Choose 1 else Judge GotIt
+  "s" -> if isJust (spokenText state) then Just SpeakCurrent else Nothing
   _ -> Nothing
   where
     choosing = case _.answer <$> state.shown of
@@ -489,7 +568,10 @@ view state dispatch =
       Just exercise ->
         H.div "done-body" $ case exercise.answer of
           Checked { expected, frame, note } ->
-            [ H.h1 "verb-sentence" exercise.prompt
+            [ H.div "prompt-row"
+              [ H.h1 "verb-sentence" exercise.prompt
+              , speaker (state.phase /= Asked)
+              ]
             , H.p "direction verb-target" $ "→ " <> exercise.hint
             -- The box sits where the verb goes, so a lone input is never read
             -- as "retype the sentence". It has to work wherever the verb
@@ -539,7 +621,10 @@ view state dispatch =
                 _ -> H.empty
             ]
           Choice { expected, frame } ->
-            [ H.h1 "verb-sentence" exercise.prompt
+            [ H.div "prompt-row"
+              [ H.h1 "verb-sentence" exercise.prompt
+              , speaker (state.phase /= Asked)
+              ]
             , H.p "direction verb-target" $ "→ " <> exercise.hint
             -- The gap is empty until the answer is in, and then holds the
             -- right word whichever was tapped, coloured by whether the tap
@@ -563,7 +648,10 @@ view state dispatch =
                 Compared _ -> H.empty
                 _ ->
                   H.fragment
-                  [ H.p "verb-model" model
+                  [ H.div "prompt-row"
+                    [ H.p "verb-model" model
+                    , speaker true
+                    ]
                   -- Why the answer is what it is, which is the whole exercise:
                   -- many sentences are right and only these properties are
                   -- required, so this is what there is to grade against.
@@ -596,6 +684,8 @@ view state dispatch =
           [ H.span "setting-label" "Language"
           , H.span "setting-value" "Spanish only"
           ]
+        , accentPicker
+        , voicePicker
         , H.div "panel-rule" H.empty
         , H.button_ "panel-item" { onClick: dispatch <| ShowStats } "See your progress"
         , H.div "panel-group"
@@ -605,6 +695,28 @@ view state dispatch =
         , H.button_ "panel-item panel-quiet" { onClick: dispatch <| WriteNote } "Write a note"
         ]
       ]
+
+    available = Accent.locales state.voices
+    voiceNames = Accent.voicesIn (fromMaybe "" state.accent) state.voices
+
+    accentPicker
+      | Array.length available < 2 = H.empty
+      | otherwise =
+          H.button_ "panel-accent" { onClick: dispatch <| CycleAccent }
+          [ H.span "panel-accent-label" "Accent"
+          , H.span "panel-accent-name" $ maybe "—" Accent.label state.accent
+          ]
+
+    voicePicker = case voiceNames of
+      [] -> H.empty
+      [ only ] ->
+        H.div "panel-voice sole"
+        [ H.span "panel-voice-label" "Voice", H.span "panel-voice-name" $ Accent.displayName voiceNames only ]
+      _ ->
+        H.button_ "panel-voice" { onClick: dispatch <| CycleVoice }
+        [ H.span "panel-voice-label" "Voice"
+        , H.span "panel-voice-name" $ maybe "—" (Accent.displayName voiceNames) state.voice
+        ]
 
     -- "Backed up", not "synced": every device makes itself a key on first
     -- run, so this says the server has what is here, never that anything else
@@ -654,6 +766,15 @@ view state dispatch =
       Compared Wrong -> " wrong"
       Compared _ -> " right"
       _ -> ""
+
+    -- Sits with the answer, never with the prompt: hearing the answer before it
+    -- is shown would give it away, and the prompt in an error correction is the
+    -- wrong form. The text chosen is `spokenText`, which has the same rule.
+    speaker shown =
+      if shown && state.canSpeak && isJust (spokenText state) then
+        H.button_ "speak" { onClick: dispatch <| SpeakCurrent, title: "Hear it" } H.empty
+      else
+        H.empty
 
     compared frame expected verdict =
       let sentence = frame.before <> expected <> frame.after

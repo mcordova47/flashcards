@@ -1,6 +1,6 @@
 import fs from "fs"
 import path from "path"
-import { REPO, formatVersion, storageKey, wait } from "./harness.mjs"
+import { REPO, formatVersion, speechStub, storageKey, wait } from "./harness.mjs"
 import { parseCsv } from "../../tools/deck-source.mjs"
 
 export const name = "The verb drills"
@@ -798,6 +798,113 @@ export default async ({ check, open, blobs }) => {
     stored.cards.find(c => c.slug === `paraphrase.${asked2[2].id}`)?.missed, 1)
   check("no page errors", done.errors, [])
   await done.close()
+
+  // --- voice on the drills (#124) ---
+  // A checked drill: the button appears only after the answer is shown, never
+  // before (it would give the answer away), and speaks the completed sentence,
+  // not the prompt. The voice is the one chosen on the cards (shared key),
+  // and the fake records exactly what was asked of the engine.
+  const speak = await open({ path: "/verbs", key: VERBS, seed: shiftsOnly(), stub: speechStub(), local: { "flashcards.es.accent": "es-ES", "flashcards.es.voice": "Mónica" } })
+  await speak.waitForSelector(".verb-sentence")
+  await wait(450)
+  check("no speaker before the answer is shown", await speak.$(".speak"), null)
+  const heard = await asked(speak)
+  await answer(speak, heard.form)
+  await wait(200)
+  check("the speaker appears with the answer", !!(await speak.$(".speak")), true)
+  await speak.tap(".speak")
+  for (let i = 0; i < 40; i++) { if ((await speak.spoken()).length >= 1) break; await wait(50) }
+  const said = (await speak.spoken()).at(-1)
+  check("it speaks the completed sentence, not the prompt", said?.text, heard.full)
+  check("in the voice chosen on the cards", said?.voice, "Mónica")
+  check("in that accent's locale", said?.lang, "es-ES")
+  // Same as the cards: a bare `s` while typing would fight the answer box, so
+  // it is only a shortcut once the answer is showing.
+  await speak.keyboard.press("s")
+  for (let i = 0; i < 40; i++) { if ((await speak.spoken()).length >= 2) break; await wait(50) }
+  check("s speaks once the answer is showing", (await speak.spoken()).length, 2)
+  await (await speak.byText(".grade", "Next")).click()
+  await wait(200)
+  check("the speaker is gone on the next question", await speak.$(".speak"), null)
+  const n = (await speak.spoken()).length
+  await speak.keyboard.press("s")
+  await wait(200)
+  check("and s does nothing while answering", (await speak.spoken()).length, n)
+  await speak.close()
+
+  // A wrong answer is still an answer on screen, so it is speakable too — and
+  // it speaks the corrected sentence, never the wrong thing the reader typed.
+  const wrongSpeak = await open({ path: "/verbs", key: VERBS, seed: shiftsOnly(), stub: speechStub() })
+  await wrongSpeak.waitForSelector(".verb-sentence")
+  await wait(450)
+  const wrong = await asked(wrongSpeak)
+  await answer(wrongSpeak, "nada")
+  await wait(200)
+  await wrongSpeak.tap(".speak")
+  for (let i = 0; i < 40; i++) { if ((await wrongSpeak.spoken()).length >= 1) break; await wait(50) }
+  check("a wrong answer speaks the correction, not the attempt", (await wrongSpeak.spoken()).at(-1)?.text, wrong.full)
+  await wrongSpeak.close()
+
+  // Error correction: the prompt shows the wrong form. The button must speak
+  // the corrected sentence (the answer), never the prompt.
+  const errSpeak = await open({ path: "/verbs", key: VERBS, seed: behind([...shiftSlugs(), ...personSlugs(), ...porParaSlugs(), ...moodSlugs(), ...corpus.map(c => `paraphrase.${c.id}`)]), stub: speechStub() })
+  await errSpeak.waitForSelector(".verb-sentence")
+  await wait(450)
+  const errPrompt = await errSpeak.text(".verb-sentence")
+  // Find the matching bank row by the wrong prompt's shape (shares before/after).
+  // Then answer with the correct form and read the corrected sentence back from
+  // the page verdict, so the spoken-text expectation is derived from the page.
+  const errRow = bank.find(s => errPrompt !== s.plain && errPrompt.startsWith(s.before) && errPrompt.endsWith(s.after))
+  const errForm = table.get(`${errRow.infinitive}.${errRow.tense}.${errRow.person}`)
+  await errSpeak.type(".verb-answer", errForm)
+  await (await errSpeak.byText(".grade", "Check")).click()
+  await wait(200)
+  const verdictText = await errSpeak.text(".milestone")
+  const corrected = verdictText?.replace(/^✓ /, "")
+  check("a correction answer was accepted", typeof corrected === "string" && corrected.length > 0 && corrected !== errPrompt, true)
+  await errSpeak.tap(".speak")
+  for (let i = 0; i < 40; i++) { if ((await errSpeak.spoken()).length >= 1) break; await wait(50) }
+  check("error correction speaks the corrected sentence", (await errSpeak.spoken()).at(-1)?.text, corrected)
+  check("and not the wrong prompt", (await errSpeak.spoken()).at(-1)?.text === errPrompt, false)
+  await errSpeak.close()
+
+  // A paraphrase is self-graded: the answer is the model, revealed on tap, and
+  // that is what gets spoken (the same comparison job as the cards).
+  const paraSpeak = await open({ path: "/verbs", key: VERBS, seed: behind([...shiftSlugs(), ...personSlugs(), ...porParaSlugs(), ...errorSlugs, ...moodSlugs()]), stub: speechStub() })
+  await paraSpeak.waitForSelector(".verb-prompt")
+  await wait(450)
+  check("no speaker before a paraphrase is revealed", await paraSpeak.$(".speak"), null)
+  const paraPrompt = await paraSpeak.text(".verb-prompt")
+  const paraRow = corpus.find(c => c.prompt === paraPrompt)
+  await (await paraSpeak.byText(".grade", "Reveal")).click()
+  await wait(200)
+  check("speaker appears once the paraphrase is revealed", !!(await paraSpeak.$(".speak")), true)
+  await paraSpeak.tap(".speak")
+  for (let i = 0; i < 40; i++) { if ((await paraSpeak.spoken()).length >= 1) break; await wait(50) }
+  check("a paraphrase speaks the model answer", (await paraSpeak.spoken()).at(-1)?.text, paraRow.model)
+  // Still speakable while judging (the answer is still on screen).
+  await paraSpeak.keyboard.press("s")
+  for (let i = 0; i < 40; i++) { if ((await paraSpeak.spoken()).length >= 2) break; await wait(50) }
+  check("and still speaks while judging", (await paraSpeak.spoken()).length, 2)
+  await paraSpeak.close()
+
+  // The drills' menu offers the same accent/voice choice as the cards, writing
+  // the same keys so a choice on either page is the one the other reads.
+  const voiceMenu = await open({ path: "/verbs", key: VERBS, seed: shiftsOnly(), stub: speechStub() })
+  await voiceMenu.waitForSelector(".verb-sentence")
+  await wait(450)
+  await voiceMenu.tap(".panel-toggle")
+  check("accent row is present", !!(await voiceMenu.$(".panel-accent")), true)
+  check("voice row is present", !!(await voiceMenu.$(".panel-voice")), true)
+  await voiceMenu.tap(".panel-accent")
+  await wait(150)
+  check("cycling accent writes the shared key",
+    await voiceMenu.evaluate(() => localStorage.getItem("flashcards.es.accent")), "es-ES")
+  await voiceMenu.tap(".panel-voice")
+  await wait(150)
+  const chosenVoice = await voiceMenu.evaluate(() => localStorage.getItem("flashcards.es.voice"))
+  check("cycling voice writes the shared key", typeof chosenVoice === "string" && chosenVoice.length > 0, true)
+  await voiceMenu.close()
 
   // --- the progress sheet ---
   // One of each kind slipping, one that slipped and recovered, and history
