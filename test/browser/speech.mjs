@@ -71,6 +71,21 @@ export default async ({ check, open }) => {
   check("no page errors", page.errors, [])
   await page.close()
 
+  // A device that already knows its voices when the page loads: they arrive
+  // before the saved choices are read, and must survive that.
+  const early = await open({ stub: speechStub(VOICES, { early: true }), local: { "flashcards.es.accent": "es-ES", "flashcards.es.voice": "Mónica" } })
+  await early.waitForSelector(".prompt")
+  await wait(450)
+  await early.tap(".card")
+  await early.tap(".speak")
+  await spokenAtLeast(early, 1)
+  const earlySaid = (await early.spoken()).at(-1)
+  check("voices known at load: cards speak in the saved voice", earlySaid.voice, "Mónica")
+  check("voices known at load: and the saved accent", earlySaid.lang, "es-ES")
+  await early.tap(".panel-toggle")
+  check("voices known at load: both rows are present", [!!(await early.$(".panel-accent")), !!(await early.$(".panel-voice"))], [true, true])
+  await early.close()
+
   // A device that speaks only one Spanish has nothing to choose between.
   const solo = await open({ stub: speechStub([{ name: "Mónica", lang: "es-ES" }]) })
   await solo.waitForSelector(".prompt")
