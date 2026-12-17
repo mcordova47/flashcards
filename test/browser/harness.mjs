@@ -246,7 +246,7 @@ export const run = async (name, body, { headless = "new", slowMo } = {}) => {
 
   // Every page starts from a clean slate: pages in one browser share an
   // origin's storage, and a previous block's progress will leak otherwise.
-  const open = async ({ stub, seed, scheme, viewport, path = "/", key = storageKey } = {}) => {
+  const open = async ({ stub, seed, scheme, viewport, path = "/", key = storageKey, local } = {}) => {
     const page = await browser.newPage()
     await page.setViewport(viewport ?? { width: 390, height: 844, deviceScaleFactor: 2 })
     // THROTTLE=4 runs the page on a slower CPU, as a loaded runner does.
@@ -258,6 +258,7 @@ export const run = async (name, body, { headless = "new", slowMo } = {}) => {
     await page.goto(base + path, { waitUntil: "networkidle0" })
     await page.evaluate(() => localStorage.clear())
     if (seed) await page.evaluate((k, s) => localStorage.setItem(k, JSON.stringify(s)), key, seed)
+    if (local) await page.evaluate(entries => { for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v) }, local)
     // Navigate again rather than reload: a pairing link takes itself back out
     // of the address bar once adopted, so reloading would land on the stripped
     // URL and the second run would see no link at all.

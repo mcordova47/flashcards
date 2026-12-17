@@ -14,6 +14,7 @@ import Prelude
 
 import Data.DateTime.Instant (Instant)
 import Data.Maybe (Maybe)
+import Flashcards.Accent as Accent
 import Flashcards.Exercise (Exercise, Verdict)
 import Flashcards.Moved as Moved
 import Flashcards.Notes.Sheet as Notes
@@ -64,6 +65,13 @@ type State =
   , sent :: Maybe Progress
   , offline :: Boolean
   , loaded :: Boolean
+  , canSpeak :: Boolean
+  , allVoices :: Array Accent.Voice
+  , voices :: Array Accent.Voice
+  , accent :: Maybe String
+  , voice :: Maybe String
+  , savedAccent :: Maybe String
+  , savedVoice :: Maybe String
   }
 
 -- | What the box says, once it is allowed to say anything. Only while the
@@ -122,7 +130,7 @@ data Phase
 derive instance Eq Phase
 
 data Message
-  = Loaded { progress :: Progress, syncKey :: Maybe String }
+  = Loaded { progress :: Progress, syncKey :: Maybe String, canSpeak :: Boolean, savedAccent :: Maybe String, savedVoice :: Maybe String }
   | Started Instant
   -- | Start another session, from the progress as it is now. For the done
   -- | screen, where the last one ended at its cap with more still due.
@@ -153,3 +161,7 @@ data Message
   | Pushed Progress Boolean
   | WriteNote
   | Notes Notes.Message
+  | SpeakCurrent
+  | CycleAccent
+  | CycleVoice
+  | VoicesAvailable (Array Accent.Voice)
